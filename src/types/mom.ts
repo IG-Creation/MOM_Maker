@@ -21,7 +21,13 @@ export type MomTemplateId =
   | 'standup'
   | 'comprehensive';
 
-export type ProviderId = 'gemini' | 'openai' | 'groq' | 'custom' | 'offline';
+export type ProviderId =
+  | 'local-whisper'
+  | 'gemini'
+  | 'openai'
+  | 'groq'
+  | 'custom'
+  | 'offline';
 
 export type MeetingStatus =
   | 'idle'
@@ -46,6 +52,7 @@ export interface TranscriptLine {
   speaker: string;
   text: string;
   segmentIndex?: number;
+  isInterim?: boolean;
 }
 
 export interface AudioSegmentRecord {
@@ -76,6 +83,23 @@ export interface MeetingBookmark {
   category: BookmarkCategory;
   text: string;
   createdAt: string;
+}
+
+export interface FullDraftEntry {
+  id: string;
+  timestamp: string;
+  speaker: string;
+  content: string;
+  sourceType: 'audio-stt' | 'live-caption' | 'bookmark' | 'note' | 'manual';
+}
+
+export interface MomFullDraft {
+  generatedAt: string;
+  totalWords: number;
+  totalEntries: number;
+  summaryNote: string;
+  entries: FullDraftEntry[];
+  rawCombinedDraft: string;
 }
 
 export interface MomTopicSection {
@@ -155,6 +179,7 @@ export interface MomDocument {
   risksAndBlockers: MomRiskItem[];
   openQuestions: MomQuestionItem[];
   nextMeetingNotes: string;
+  fullDraft?: MomFullDraft;
   coverage: MomCoverageMetrics;
 }
 
@@ -177,6 +202,7 @@ export interface MeetingSession {
   quickNotes: string;
   transcriptLines: TranscriptLine[];
   rawTranscriptText: string;
+  fullDraft?: MomFullDraft;
   mom?: MomDocument;
 }
 
@@ -185,6 +211,7 @@ export interface ProviderSettings {
   useSeparateProviders: boolean;
   sttProvider: ProviderId;
   llmProvider: ProviderId;
+  localWhisperModel: string;
   geminiApiKey: string;
   geminiModel: string;
   geminiSttModel: string;
@@ -218,7 +245,15 @@ export interface CaptureDiagnostics {
 }
 
 export interface GenerationProgress {
-  phase: 'idle' | 'transcribing' | 'mapping' | 'reducing' | 'verifying' | 'done' | 'error';
+  phase:
+    | 'idle'
+    | 'transcribing'
+    | 'drafting_verbatim'
+    | 'mapping'
+    | 'reducing'
+    | 'verifying'
+    | 'done'
+    | 'error';
   message: string;
   current: number;
   total: number;

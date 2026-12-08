@@ -14,6 +14,7 @@
     "verify": "npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "docx": "^9.5.1",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",

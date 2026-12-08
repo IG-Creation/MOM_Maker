@@ -1,11 +1,13 @@
 import type {
   ActionPriority,
+  FullDraftEntry,
   GenerationProgress,
   MeetingBookmark,
   MeetingSession,
   MomActionItem,
   MomDecision,
   MomDocument,
+  MomFullDraft,
   MomQuestionItem,
   MomRiskItem,
   MomTemplateId,
@@ -26,6 +28,7 @@ import {
 import {
   generateLlmCompletion,
   hasRequiredApiKey,
+  mergeTranscriptLinesWithOverlap,
   resolveEffectiveProviders
 } from './providers';
 
@@ -79,7 +82,7 @@ export function normalizeTranscriptLines(
   rawText: string
 ): TranscriptLine[] {
   if (lines.length > 0 && rawText.trim() === '') {
-    return [...lines].sort((a, b) => a.timestampSec - b.timestampSec);
+    return mergeTranscriptLinesWithOverlap(lines);
   }
 
   if (rawText.trim()) {
@@ -91,36 +94,121 @@ export function normalizeTranscriptLines(
       const trimmed = raw.trim();
       if (!trimmed) continue;
 
-      const match = trimmed.match(
-        /^(?:\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*[-–—]?\s*)?(?:([A-Za-z][A-Za-z0-9 ._-]{0,35}):\s+)?(.+)$/
-      );
+      const tsMatch = trimmed.match(/^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*[-–—]?\s*(.+)$/);
+      let hadTs = false;
+      let body = trimmed;
+      if (tsMatch) {
+        hadTs = true;
+        lastSec = parseTimestampToSeconds(tsMatch[1]);
+        body = tsMatch[2].trim();
+      } else if (parsed.length > 0) {
+        lastSec += 12;
+      }
 
-      if (match) {
-        if (match[1]) {
-          lastSec = parseTimestampToSeconds(match[1]);
-        } else if (parsed.length > 0) {
-          lastSec += 12;
+      let speaker = 'Speaker';
+      let content = body;
+      const spMatch = body.match(/^([A-Za-z][A-Za-z0-9 ._-]{0,34}):\s+(.+)$/);
+      if (spMatch) {
+        const candidate = spMatch[1].trim();
+        const nonSpeaker = new Set(['note', 'ratio', 'update', 'warning', 'step', 'tip', 'example']);
+        const looksLikeSpeaker =
+          hadTs ||
+          /^(speaker(\s*\d+)?|you|host|participant|meeting audio|live mic caption)$/i.test(candidate) ||
+          (!nonSpeaker.has(candidate.toLowerCase()) &&
+            candidate.split(/\s+/).length <= 3 &&
+            candidate
+              .split(/\s+/)
+              .every((w) => /^[A-Z][A-Za-z0-9._-]*$/.test(w)));
+        if (looksLikeSpeaker) {
+          speaker = candidate;
+          content = spMatch[2].trim();
         }
-        const speaker = match[2] && !/^\d+$/.test(match[2]) ? match[2].trim() : 'Speaker';
-        const content = (match[3] ?? trimmed).trim();
-        if (content) {
-          parsed.push({
-            id: createId('line'),
-            timestampSec: lastSec,
-            timestampLabel: formatDuration(lastSec),
-            speaker,
-            text: content
-          });
-        }
+      }
+
+      if (content) {
+        parsed.push({
+          id: createId('line'),
+          timestampSec: lastSec,
+          timestampLabel: formatDuration(lastSec),
+          speaker,
+          text: content
+        });
       }
     }
 
     if (parsed.length > 0) {
-      return parsed;
+      return mergeTranscriptLinesWithOverlap(parsed);
     }
   }
 
-  return [...lines].sort((a, b) => a.timestampSec - b.timestampSec);
+  return mergeTranscriptLinesWithOverlap(lines);
+}
+
+/**
+ * Stage 1: Builds a 100% lossless Complete Full Draft containing EVERY spoken word,
+ * timestamp, speaker, bookmark, and scratchpad note before Stage 2 synthesizes the MOM.
+ */
+export function buildCompleteFullDraft(
+  session: MeetingSession,
+  lines: TranscriptLine[]
+): MomFullDraft {
+  const entries: FullDraftEntry[] = [];
+
+  for (const line of lines) {
+    entries.push({
+      id: line.id || createId('fd'),
+      timestamp: line.timestampLabel,
+      speaker: line.speaker || 'Speaker',
+      content: line.text,
+      sourceType: line.isInterim ? 'live-caption' : 'audio-stt'
+    });
+  }
+
+  for (const bm of session.bookmarks) {
+    entries.push({
+      id: bm.id || createId('fd'),
+      timestamp: bm.timestampLabel,
+      speaker: `Bookmark (${bm.category.replace('_', ' ')})`,
+      content: bm.text,
+      sourceType: 'bookmark'
+    });
+  }
+
+  if (session.quickNotes.trim()) {
+    const noteLines = session.quickNotes
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (const note of noteLines) {
+      entries.push({
+        id: createId('fd'),
+        timestamp: formatDuration(session.durationSec),
+        speaker: 'Meeting Notes',
+        content: note,
+        sourceType: 'note'
+      });
+    }
+  }
+
+  entries.sort((a, b) => parseTimestampToSeconds(a.timestamp) - parseTimestampToSeconds(b.timestamp));
+
+  const rawCombinedDraft = entries
+    .map((e) => `[${e.timestamp}] ${e.speaker}: ${e.content}`)
+    .join('\n');
+
+  const totalWords = entries.reduce(
+    (sum, e) => sum + e.content.trim().split(/\s+/).filter(Boolean).length,
+    0
+  );
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalWords,
+    totalEntries: entries.length,
+    summaryNote: `Complete verbatim draft capturing ${entries.length} entries (${totalWords} words) across all audio segments, bookmarks, and notes.`,
+    entries,
+    rawCombinedDraft
+  };
 }
 
 export interface TranscriptWindow {
@@ -326,6 +414,38 @@ export function ensureFullCoverage(
 
       if (isCovered) {
         chunkHit = true;
+        // Also verify every detailed point inside this Map topic appears somewhere in the final MOM
+        const missingPoints = ledgerTopic.detailedPoints.filter((pt) => {
+          const ptTokens = normalizeKey(pt)
+            .split(' ')
+            .filter((w) => w.length > 3 && !stopWords.has(w));
+          if (ptTokens.length === 0) return false;
+          const ptMatched = ptTokens.filter((tok) => existingTopicText.includes(tok)).length;
+          return ptMatched / ptTokens.length < 0.5;
+        });
+        if (missingPoints.length > 0) {
+          const matchingTarget = topics.find((t) => {
+            const tNorm = normalizeKey(`${t.title} ${t.summary}`);
+            return (
+              meaningfulTokens.length > 0 &&
+              meaningfulTokens.filter((tok) => tNorm.includes(tok)).length /
+                meaningfulTokens.length >=
+                0.5
+            );
+          });
+          if (matchingTarget) {
+            matchingTarget.detailedPoints = [...matchingTarget.detailedPoints, ...missingPoints];
+          } else {
+            topics.push({
+              id: createId('topic'),
+              title: `${ledgerTopic.title} (Additional Points)`,
+              timeRange: ledgerTopic.timeRange || ledger.timeRange,
+              summary: ledgerTopic.summary,
+              detailedPoints: missingPoints,
+              speakers: ledgerTopic.speakers
+            });
+          }
+        }
       } else if (ledgerTopic.detailedPoints.length > 0 || ledgerTopic.summary) {
         topics.push({
           id: createId('topic'),
@@ -582,6 +702,8 @@ export function buildOfflineMomDocument(
     );
   }
 
+  const fullDraft = buildCompleteFullDraft(session, lines);
+
   return {
     id: createId('mom'),
     generatedAt: new Date().toISOString(),
@@ -605,10 +727,11 @@ export function buildOfflineMomDocument(
     nextMeetingNotes: session.quickNotes.trim()
       ? `Scratchpad Notes:\n${session.quickNotes.trim()}`
       : 'Review open questions and track pending action items before next sync.',
+    fullDraft,
     coverage: {
       totalSegments: Math.max(totalSegmentsCount, windows.length),
       coveredSegments: Math.max(totalSegmentsCount, windows.length),
-      totalWords: wordCount,
+      totalWords: fullDraft.totalWords || wordCount,
       completenessPct: 100,
       method: 'offline-heuristic'
     }
@@ -616,8 +739,9 @@ export function buildOfflineMomDocument(
 }
 
 /**
- * Generates a comprehensive, professional Minutes of Meeting using hierarchical Map-Reduce
- * for multi-hour meetings (or falls back cleanly to Offline Heuristic mode).
+ * Two-stage comprehensive MOM engine:
+ * Stage 1: Builds the 100% lossless Complete Full Draft covering every spoken word, bookmark, and note.
+ * Stage 2: Runs high-resolution Map-Reduce + Coverage Verification on that Full Draft to produce the Executive MOM.
  */
 export async function generateMomDocument(
   session: MeetingSession,
@@ -631,23 +755,34 @@ export async function generateMomDocument(
   const lines = normalizeTranscriptLines(session.transcriptLines, session.rawTranscriptText);
   const { llmProvider } = resolveEffectiveProviders(settings);
 
+  // STAGE 1: Build Complete Full Draft (100% verbatim coverage of every spoken word & note)
+  options.onProgress?.({
+    phase: 'drafting_verbatim',
+    message: 'Stage 1/2: Creating complete full draft covering every spoken word and note...',
+    current: 1,
+    total: 2
+  });
+  const fullDraft = buildCompleteFullDraft(session, lines);
+
   if (
     llmProvider === 'offline' ||
+    llmProvider === 'local-whisper' ||
     !hasRequiredApiKey(settings, llmProvider) ||
-    (lines.length === 0 && !session.quickNotes.trim())
+    (lines.length === 0 && !session.quickNotes.trim() && session.bookmarks.length === 0)
   ) {
     options.onProgress?.({
       phase: 'reducing',
-      message: 'Drafting MOM locally using deterministic analyzer...',
-      current: 1,
-      total: 1
+      message: 'Stage 2/2: Drafting Executive MOM from complete full draft...',
+      current: 2,
+      total: 2
     });
     const doc = buildOfflineMomDocument(session, lines, options.totalAudioSegments ?? 0);
+    doc.fullDraft = fullDraft;
     options.onProgress?.({
       phase: 'done',
-      message: 'MOM drafted successfully.',
-      current: 1,
-      total: 1
+      message: 'Full draft & Executive MOM completed.',
+      current: 2,
+      total: 2
     });
     return doc;
   }
@@ -659,26 +794,23 @@ export async function generateMomDocument(
     session.durationSec,
     lines.length > 0 ? lines[lines.length - 1].timestampSec : 0
   );
-  const wordCount = lines.reduce(
-    (sum, l) => sum + l.text.trim().split(/\s+/).filter(Boolean).length,
-    0
-  );
+  const wordCount = fullDraft.totalWords;
 
   const windows = splitTranscriptIntoWindows(lines, {
-    maxWordsPerWindow: 2200,
+    maxWordsPerWindow: 1400,
     overlapLines: 3
   });
 
   const bookmarksBlock = formatBookmarksForPrompt(session.bookmarks, session.quickNotes);
   const ledgers: SegmentMapLedger[] = [];
 
-  // STAGE 1: MAP — Lossless per-window extraction so multi-hour middle content is never skipped
+  // STAGE 2A: MAP — Lossless per-window extraction from the Complete Full Draft
   if (windows.length > 1) {
     for (let i = 0; i < windows.length; i++) {
       const win = windows[i];
       options.onProgress?.({
         phase: 'mapping',
-        message: `Extracting all points from segment ${i + 1} of ${windows.length} (${win.timeRange})...`,
+        message: `Stage 2/2: Extracting every point from segment ${i + 1} of ${windows.length} (${win.timeRange})...`,
         current: i + 1,
         total: windows.length
       });
@@ -727,6 +859,7 @@ Extract ALL topics, detailed points, decisions, action items, risks/blockers, an
       const completion = await generateLlmCompletion(mapSystemPrompt, mapUserPrompt, settings, {
         jsonMode: true,
         temperature: 0.15,
+        maxTokens: 8192,
         signal: options.signal
       });
 
@@ -845,6 +978,7 @@ Return strictly valid JSON with this exact structure:
   const masterCompletion = await generateLlmCompletion(reduceSystemPrompt, reduceUserPrompt, settings, {
     jsonMode: true,
     temperature: 0.2,
+    maxTokens: 8192,
     signal: options.signal
   });
 
@@ -968,6 +1102,7 @@ Return strictly valid JSON with this exact structure:
     nextMeetingNotes:
       parsedMaster.nextMeetingNotes?.trim() ||
       'Track pending action items and review open questions in the next session.',
+    fullDraft,
     coverage: {
       totalSegments,
       coveredSegments,

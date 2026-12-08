@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PROVIDER_SETTINGS, createEmptyMeeting } from '../storage/db';
 import {
+  buildCompleteFullDraft,
   buildOfflineMomDocument,
   ensureFullCoverage,
   generateMomDocument,
@@ -144,7 +145,49 @@ describe('MOM engine, multi-hour chunking, Map-Reduce, and coverage guarantees',
     expect(mom.actionItems.length).toBeGreaterThan(0);
     expect(mom.risksAndBlockers.length).toBeGreaterThan(0);
     expect(mom.openQuestions.length).toBeGreaterThan(0);
+    expect(mom.fullDraft).toBeDefined();
+    expect(mom.fullDraft!.totalEntries).toBeGreaterThan(lines.length);
+    expect(mom.fullDraft!.rawCombinedDraft).toContain('1,420 milliseconds');
     expect(mom.coverage.completenessPct).toBe(100);
+  });
+
+  it('builds a 100% lossless Full Draft containing single-word lines, bookmarks, and notes', () => {
+    const meeting = createEmptyMeeting({
+      title: 'Word Fidelity Check',
+      quickNotes: 'Remember to confirm exact port 8443.',
+      bookmarks: [
+        {
+          id: 'bm_1',
+          timestampSec: 45,
+          timestampLabel: '00:00:45',
+          category: 'key_point',
+          text: 'Single word reply accepted',
+          createdAt: new Date().toISOString()
+        }
+      ]
+    });
+    const lines: TranscriptLine[] = [
+      {
+        id: 'l_1',
+        timestampSec: 12,
+        timestampLabel: '00:00:12',
+        speaker: 'Priya',
+        text: 'Yes.'
+      },
+      {
+        id: 'l_2',
+        timestampSec: 20,
+        timestampLabel: '00:00:20',
+        speaker: 'Arjun',
+        text: '42.'
+      }
+    ];
+    const draft = buildCompleteFullDraft(meeting, lines);
+    expect(draft.totalEntries).toBe(4);
+    expect(draft.rawCombinedDraft).toContain('Yes.');
+    expect(draft.rawCombinedDraft).toContain('42.');
+    expect(draft.rawCombinedDraft).toContain('Single word reply accepted');
+    expect(draft.rawCombinedDraft).toContain('port 8443');
   });
 
   it('handles empty transcripts gracefully without throwing', async () => {
@@ -224,10 +267,26 @@ describe('MOM engine, multi-hour chunking, Map-Reduce, and coverage guarantees',
       openQuestions: []
     };
 
+    const mapResponse3 = {
+      topics: [
+        {
+          title: 'Part 3: Observability & Alerting',
+          timeRange: '01:30:00 – 01:45:00',
+          summary: 'OpenTelemetry tracing.',
+          detailedPoints: ['p99 alert threshold set to 300ms'],
+          speakers: ['Priya']
+        }
+      ],
+      decisions: [],
+      actionItems: [],
+      risksAndBlockers: [],
+      openQuestions: []
+    };
+
     const reduceResponse = {
       executiveSummary: 'Comprehensive 3-hour review aligned caching and multi-region failover.',
       keyTakeaways: ['3 Redis replicas', 'Multi-region failover approved'],
-      topics: [mapResponse1.topics[0]], // Intentionally omit Part 2 to test coverage audit auto-restoring it!
+      topics: [mapResponse1.topics[0]], // Intentionally omit Part 2 & Part 3 to test coverage audit auto-restoring them!
       decisions: mapResponse2.decisions,
       actionItems: mapResponse2.actionItems,
       risksAndBlockers: [],
@@ -256,6 +315,14 @@ describe('MOM engine, multi-hour chunking, Map-Reduce, and coverage guarantees',
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(mapResponse3) }] } }]
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
             candidates: [{ content: { parts: [{ text: JSON.stringify(reduceResponse) }] } }]
           }),
           { status: 200 }
@@ -274,12 +341,15 @@ describe('MOM engine, multi-hour chunking, Map-Reduce, and coverage guarantees',
       }
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(3); // 2 Map + 1 Reduce
+    expect(fetchMock).toHaveBeenCalledTimes(4); // 3 Map + 1 Reduce
     expect(doc.coverage.method).toBe('ai-map-reduce');
     expect(doc.topics.some((t) => t.title.includes('Caching Layer'))).toBe(true);
-    // Automatically restored by coverage auditor even though Reduce omitted it!
+    // Automatically restored by coverage auditor even though Reduce omitted them!
     expect(doc.topics.some((t) => t.title.includes('Regional Failover'))).toBe(true);
+    expect(doc.topics.some((t) => t.title.includes('Observability'))).toBe(true);
+    expect(doc.fullDraft?.totalEntries).toBe(180);
     expect(doc.actionItems[0].owner).toBe('Arjun');
+    expect(progressStages).toContain('drafting_verbatim');
     expect(progressStages).toContain('mapping');
     expect(progressStages).toContain('reducing');
     expect(progressStages).toContain('verifying');

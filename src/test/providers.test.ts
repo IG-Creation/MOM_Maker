@@ -3,10 +3,13 @@ import { DEFAULT_PROVIDER_SETTINGS } from '../storage/db';
 import {
   generateLlmCompletion,
   isLikelyWhisperHallucination,
+  mergeTranscriptLinesWithOverlap,
   parseTranscriptTextWithOffset,
   testProviderConnection,
   transcribeAudioSegment
 } from '../services/providers';
+import { __setLocalWhisperLoaderForTest } from '../services/localWhisper';
+import { encodeMonoWavBlob } from '../utils/audio';
 import type { AudioSegmentRecord, ProviderSettings } from '../types/mom';
 
 function makeSegment(overrides: Partial<AudioSegmentRecord> = {}): AudioSegmentRecord {
@@ -51,13 +54,96 @@ describe('multi-provider STT, LLM, error handling, and connection checks', () =>
     expect(lines[1].timestampLabel).toBe('02:01:10');
   });
 
-  it('filters classic Whisper hallucinations on quiet clips', () => {
-    expect(isLikelyWhisperHallucination('Thank you for watching.', -30)).toBe(true);
-    expect(isLikelyWhisperHallucination('Please subscribe!', -20)).toBe(true);
-    expect(isLikelyWhisperHallucination('short noise', -65)).toBe(true);
+  it('preserves single real words while filtering only boilerplate subtitle artifacts', () => {
+    expect(isLikelyWhisperHallucination('Thank you for watching.')).toBe(true);
+    expect(isLikelyWhisperHallucination('Please subscribe!')).toBe(true);
+    expect(isLikelyWhisperHallucination('[BLANK_AUDIO]')).toBe(true);
+    expect(isLikelyWhisperHallucination('You')).toBe(false);
+    expect(isLikelyWhisperHallucination('Yes')).toBe(false);
+    expect(isLikelyWhisperHallucination('short noise')).toBe(false);
     expect(
-      isLikelyWhisperHallucination('We agreed to deploy the API gateway on Friday.', -24)
+      isLikelyWhisperHallucination('We agreed to deploy the API gateway on Friday.')
     ).toBe(false);
+  });
+
+  it('does not misparse prose colons as speaker names when no timestamp is present', () => {
+    const lines = parseTranscriptTextWithOffset('Note: check port 8080 before deploy', 0, 0);
+    expect(lines[0].speaker).toBe('Speaker');
+    expect(lines[0].text).toBe('Note: check port 8080 before deploy');
+  });
+
+  it('deduplicates boundary overlap across consecutive segments without dropping repeated words apart in time', () => {
+    const merged = mergeTranscriptLinesWithOverlap([
+      {
+        id: '1',
+        timestampSec: 10,
+        timestampLabel: '00:00:10',
+        speaker: 'Priya',
+        text: 'Yes.',
+        segmentIndex: 0
+      },
+      {
+        id: '2',
+        timestampSec: 28,
+        timestampLabel: '00:00:28',
+        speaker: 'Priya',
+        text: 'We must finalize deployment by Friday.',
+        segmentIndex: 0
+      },
+      {
+        id: '3',
+        timestampSec: 29,
+        timestampLabel: '00:00:29',
+        speaker: 'Priya',
+        text: 'We must finalize deployment by Friday. Also notify QA.',
+        segmentIndex: 1
+      },
+      {
+        id: '4',
+        timestampSec: 45,
+        timestampLabel: '00:00:45',
+        speaker: 'Priya',
+        text: 'Yes.',
+        segmentIndex: 1
+      }
+    ]);
+
+    expect(merged.map((l) => l.text)).toEqual([
+      'Yes.',
+      'We must finalize deployment by Friday. Also notify QA.',
+      'Yes.'
+    ]);
+  });
+
+  it('transcribes mixed audio via Local In-Browser Whisper with shifted chunk timestamps', async () => {
+    const pcm = new Float32Array(16000).fill(0.1);
+    const wavBlob = encodeMonoWavBlob(pcm, 16000);
+    const seg = makeSegment({
+      startOffsetSec: 600,
+      mimeType: 'audio/wav',
+      blob: wavBlob
+    });
+
+    __setLocalWhisperLoaderForTest(async () => async () => ({
+      text: 'Hello team. Deploy today.',
+      chunks: [
+        { timestamp: [0, 2], text: 'Hello team.' },
+        { timestamp: [3, 5], text: 'Deploy today.' }
+      ]
+    }));
+
+    const result = await transcribeAudioSegment(seg, {
+      ...DEFAULT_PROVIDER_SETTINGS,
+      primaryProvider: 'local-whisper'
+    });
+
+    expect(result.provider).toBe('local-whisper');
+    expect(result.lines).toHaveLength(2);
+    expect(result.lines[0].timestampLabel).toBe('00:10:00');
+    expect(result.lines[1].timestampLabel).toBe('00:10:03');
+    expect(result.lines[1].text).toBe('Deploy today.');
+
+    __setLocalWhisperLoaderForTest(null);
   });
 
   it('transcribes an audio segment via Gemini inline audio and offsets timestamps', async () => {

@@ -234,6 +234,95 @@ export function sliceMonoPcmToWavChunks(
   return chunks;
 }
 
+export async function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return await blob.arrayBuffer();
+  }
+  return await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read audio blob'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function tryParsePcmWav(buffer: ArrayBuffer): { channels: Float32Array[]; sampleRate: number } | null {
+  if (buffer.byteLength < 44) return null;
+  const view = new DataView(buffer);
+  const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  const wave = String.fromCharCode(view.getUint8(8), view.getUint8(9), view.getUint8(10), view.getUint8(11));
+  if (riff !== 'RIFF' || wave !== 'WAVE') return null;
+
+  let offset = 12;
+  let numChannels = 1;
+  let sampleRate = 16000;
+  let bitsPerSample = 16;
+  let audioFormat = 1;
+
+  while (offset + 8 <= buffer.byteLength) {
+    const id = String.fromCharCode(
+      view.getUint8(offset),
+      view.getUint8(offset + 1),
+      view.getUint8(offset + 2),
+      view.getUint8(offset + 3)
+    );
+    const size = view.getUint32(offset + 4, true);
+    if (id === 'fmt ' && offset + 24 <= buffer.byteLength) {
+      audioFormat = view.getUint16(offset + 8, true);
+      numChannels = view.getUint16(offset + 10, true);
+      sampleRate = view.getUint32(offset + 12, true);
+      bitsPerSample = view.getUint16(offset + 22, true);
+    } else if (id === 'data' && audioFormat === 1 && bitsPerSample === 16) {
+      const dataStart = offset + 8;
+      const dataEnd = Math.min(buffer.byteLength, dataStart + size);
+      const totalSamples = Math.floor((dataEnd - dataStart) / (2 * numChannels));
+      const channels = Array.from({ length: numChannels }, () => new Float32Array(totalSamples));
+      let pos = dataStart;
+      for (let i = 0; i < totalSamples; i++) {
+        for (let c = 0; c < numChannels; c++) {
+          channels[c][i] = view.getInt16(pos, true) / 0x8000;
+          pos += 2;
+        }
+      }
+      return { channels, sampleRate };
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/**
+ * Decodes any browser-supported audio Blob (WebM/Opus, MP4, MP3, WAV, OGG) into 16kHz mono Float32 PCM.
+ */
+export async function decodeAudioBlobToMono16k(blob: Blob): Promise<Float32Array> {
+  const buffer = await readBlobAsArrayBuffer(blob);
+  const parsedWav = tryParsePcmWav(buffer);
+  if (parsedWav) {
+    return downmixAndResample(parsedWav.channels, parsedWav.sampleRate, 16000);
+  }
+
+  const AudioCtx =
+    typeof window !== 'undefined'
+      ? window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      : undefined;
+  if (!AudioCtx) {
+    throw new Error('Web Audio API is unavailable to decode this audio segment.');
+  }
+
+  const ctx = new AudioCtx();
+  try {
+    const audioBuffer = await ctx.decodeAudioData(buffer.slice(0));
+    const channels: Float32Array[] = [];
+    for (let c = 0; c < audioBuffer.numberOfChannels; c++) {
+      channels.push(audioBuffer.getChannelData(c));
+    }
+    return downmixAndResample(channels, audioBuffer.sampleRate, 16000);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
 /**
  * Decodes an uploaded audio/video File into 16kHz mono WAV chunks.
  * Falls back to passing small browser-unsupported audio files directly if <= 20MB.
@@ -259,7 +348,7 @@ export async function splitUploadedMediaFile(
           durationSec: chunkDurationSec,
           rmsDb: -20,
           peak: 0.5,
-          blob: new Blob([await file.arrayBuffer()], { type: mimeType })
+          blob: new Blob([await readBlobAsArrayBuffer(file)], { type: mimeType })
         }
       ];
     }
@@ -268,7 +357,7 @@ export async function splitUploadedMediaFile(
 
   const ctx = new AudioCtx();
   try {
-    const arrayBuffer = await file.arrayBuffer();
+    const arrayBuffer = await readBlobAsArrayBuffer(file);
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
     const channels: Float32Array[] = [];
     for (let c = 0; c < audioBuffer.numberOfChannels; c++) {
@@ -287,7 +376,7 @@ export async function splitUploadedMediaFile(
           durationSec: chunkDurationSec,
           rmsDb: -20,
           peak: 0.5,
-          blob: new Blob([await file.arrayBuffer()], { type: mimeType })
+          blob: new Blob([await readBlobAsArrayBuffer(file)], { type: mimeType })
         }
       ];
     }

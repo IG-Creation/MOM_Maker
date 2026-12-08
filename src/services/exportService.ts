@@ -40,7 +40,7 @@ function escapeMarkdownCell(text: string): string {
     .trim();
 }
 
-export function momToMarkdown(mom: MomDocument): string {
+export function momToMarkdown(mom: MomDocument, includeFullDraft = true): string {
   const lines: string[] = [];
 
   lines.push(`# Minutes of Meeting: ${mom.title}`);
@@ -143,10 +143,20 @@ export function momToMarkdown(mom: MomDocument): string {
     lines.push('');
   }
 
+  if (includeFullDraft && mom.fullDraft && mom.fullDraft.entries.length > 0) {
+    lines.push('## Appendix: Complete Full Meeting Draft (Every Word & Note)');
+    lines.push(`_${mom.fullDraft.summaryNote}_`);
+    lines.push('');
+    for (const entry of mom.fullDraft.entries) {
+      lines.push(`- **[${entry.timestamp}] ${entry.speaker}:** ${entry.content}`);
+    }
+    lines.push('');
+  }
+
   return lines.join('\n');
 }
 
-export function momToClipboardRichHtml(mom: MomDocument): string {
+export function momToClipboardRichHtml(mom: MomDocument, includeFullDraft = true): string {
   const takeawaysHtml = mom.keyTakeaways.length
     ? `<h2 style="color:#1e293b;border-bottom:2px solid #e2e8f0;padding-bottom:4px;margin-top:20px;">Key Takeaways</h2>
        <ul style="padding-left:20px;">${mom.keyTakeaways
@@ -299,11 +309,25 @@ export function momToClipboardRichHtml(mom: MomDocument): string {
            <p>${escapeHtml(mom.nextMeetingNotes)}</p>`
         : ''
     }
+    ${
+      includeFullDraft && mom.fullDraft && mom.fullDraft.entries.length > 0
+        ? `<h2 style="color:#1e293b;border-bottom:2px solid #e2e8f0;padding-bottom:4px;margin-top:24px;">Appendix: Complete Full Meeting Draft (${mom.fullDraft.totalWords} words)</h2>
+           <p style="font-size:12px;color:#475569;margin-bottom:10px;">${escapeHtml(mom.fullDraft.summaryNote)}</p>
+           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:12px;font-size:12.5px;">
+             ${mom.fullDraft.entries
+               .map(
+                 (e) =>
+                   `<div style="margin-bottom:6px;"><span style="color:#4f46e5;font-family:monospace;">[${escapeHtml(e.timestamp)}]</span> <strong>${escapeHtml(e.speaker)}:</strong> ${escapeHtml(e.content)}</div>`
+               )
+               .join('')}
+           </div>`
+        : ''
+    }
   </div>`;
 }
 
-export function momToStandaloneHtml(mom: MomDocument): string {
-  const body = momToClipboardRichHtml(mom);
+export function momToStandaloneHtml(mom: MomDocument, includeFullDraft = true): string {
+  const body = momToClipboardRichHtml(mom, includeFullDraft);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -393,7 +417,7 @@ function makeDocxTable(headers: string[], rows: string[][], headerFill = 'EEF2FF
   });
 }
 
-export async function momToDocxBlob(mom: MomDocument): Promise<Blob> {
+export async function momToDocxBlob(mom: MomDocument, includeFullDraft = true): Promise<Blob> {
   const children: Array<Paragraph | Table> = [];
 
   children.push(
@@ -601,6 +625,35 @@ export async function momToDocxBlob(mom: MomDocument): Promise<Blob> {
     );
   }
 
+  if (includeFullDraft && mom.fullDraft && mom.fullDraft.entries.length > 0) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        children: [
+          new TextRun({
+            text: `Appendix: Complete Full Meeting Draft (${mom.fullDraft.totalWords} words)`,
+            bold: true,
+            size: 26,
+            color: '1E1B4B'
+          })
+        ],
+        spacing: { before: 260, after: 100 }
+      })
+    );
+    for (const entry of mom.fullDraft.entries) {
+      children.push(
+        new Paragraph({
+          children: [
+            new TextRun({ text: `[${entry.timestamp}] `, bold: true, size: 19, color: '4F46E5' }),
+            new TextRun({ text: `${entry.speaker}: `, bold: true, size: 19, color: '0F172A' }),
+            new TextRun({ text: entry.content, size: 19, color: '1E293B' })
+          ],
+          spacing: { after: 60 }
+        })
+      );
+    }
+  }
+
   const doc = new Document({
     sections: [
       {
@@ -624,9 +677,12 @@ export function triggerDownload(content: Blob | string, filename: string, mimeTy
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function copyRichMomToClipboard(mom: MomDocument): Promise<void> {
-  const html = momToClipboardRichHtml(mom);
-  const text = momToMarkdown(mom);
+export async function copyRichMomToClipboard(
+  mom: MomDocument,
+  includeFullDraft = true
+): Promise<void> {
+  const html = momToClipboardRichHtml(mom, includeFullDraft);
+  const text = momToMarkdown(mom, includeFullDraft);
 
   if (
     typeof navigator !== 'undefined' &&

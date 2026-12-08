@@ -15,10 +15,11 @@ const SETTINGS_STORAGE_KEY = 'mom_maker_settings_v1';
 const SESSION_KEYS_STORAGE_KEY = 'mom_maker_session_keys_v1';
 
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
-  primaryProvider: 'gemini',
+  primaryProvider: 'local-whisper',
   useSeparateProviders: false,
-  sttProvider: 'gemini',
-  llmProvider: 'gemini',
+  sttProvider: 'local-whisper',
+  llmProvider: 'offline',
+  localWhisperModel: 'Xenova/whisper-base.en',
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
   geminiSttModel: 'gemini-2.5-flash',
@@ -34,8 +35,8 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   customSttModel: 'whisper-1',
   rememberKeysInBrowser: true,
   autoTranscribeLive: true,
-  segmentIntervalSec: 120,
-  skipSilentSegments: true,
+  segmentIntervalSec: 30,
+  skipSilentSegments: false,
   defaultTemplate: 'executive',
   language: 'auto'
 };
@@ -54,7 +55,7 @@ export function createEmptyMeeting(overrides: Partial<MeetingSession> = {}): Mee
     createdAt: now,
     updatedAt: now,
     durationSec: 0,
-    segmentIntervalSec: 120,
+    segmentIntervalSec: 30,
     bookmarks: [],
     quickNotes: '',
     transcriptLines: [],

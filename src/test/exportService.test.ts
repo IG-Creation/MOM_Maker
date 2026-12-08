@@ -27,6 +27,10 @@ describe('MOM export generators (Markdown, HTML, XSS safety, DOCX, JSON)', () =>
     expect(md).toContain('## Key Decisions');
     expect(md).toContain('## Action Items');
     expect(md).toContain('## Risks & Blockers');
+    expect(md).toContain('## Appendix: Complete Full Meeting Draft');
+
+    const mdWithoutAppendix = momToMarkdown(mom, false);
+    expect(mdWithoutAppendix).not.toContain('## Appendix: Complete Full Meeting Draft');
   });
 
   it('escapes HTML special characters safely in standalone HTML exports to prevent XSS', () => {

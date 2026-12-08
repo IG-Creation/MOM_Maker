@@ -51,8 +51,12 @@ export function Sidebar({
     );
   });
 
-  const { llmProvider } = resolveEffectiveProviders(settings);
-  const aiReady = llmProvider !== 'offline' && hasRequiredApiKey(settings, llmProvider);
+  const { sttProvider, llmProvider } = resolveEffectiveProviders(settings);
+  const aiReady =
+    llmProvider !== 'offline' &&
+    llmProvider !== 'local-whisper' &&
+    hasRequiredApiKey(settings, llmProvider);
+  const localWhisperActive = sttProvider === 'local-whisper';
 
   return (
     <aside className="sidebar no-print">
@@ -239,10 +243,18 @@ export function Sidebar({
         >
           <div>
             <div style={{ fontSize: '12px', fontWeight: 600 }}>
-              {aiReady ? `${llmProvider.toUpperCase()} Connected` : 'Offline Heuristic Mode'}
+              {aiReady
+                ? `${llmProvider.toUpperCase()} Connected`
+                : localWhisperActive
+                  ? 'Local Whisper AI (Free)'
+                  : 'Offline Heuristic Mode'}
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              {aiReady ? 'Cloud STT + Map-Reduce MOM' : 'Add API key for AI audio STT'}
+              {aiReady
+                ? `${sttProvider === 'local-whisper' ? 'Local Whisper STT' : 'Cloud STT'} + Map-Reduce MOM`
+                : localWhisperActive
+                  ? 'Full mixed audio STT + Full Draft'
+                  : 'Transcript paste + local MOM'}
             </div>
           </div>
           <button

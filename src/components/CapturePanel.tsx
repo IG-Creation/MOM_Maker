@@ -32,6 +32,7 @@ interface CapturePanelProps {
   isPaused: boolean;
   isGenerating: boolean;
   diagnostics: CaptureDiagnostics;
+  liveInterimText?: string;
   onUpdateSession: (patch: Partial<MeetingSession>) => void;
   onStartRecording: () => void;
   onPauseRecording: () => void;
@@ -78,6 +79,7 @@ export function CapturePanel({
   isPaused,
   isGenerating,
   diagnostics,
+  liveInterimText,
   onUpdateSession,
   onStartRecording,
   onPauseRecording,
@@ -461,6 +463,52 @@ export function CapturePanel({
             )}
           </div>
         </div>
+
+        {(activeCapture || session.transcriptLines.length > 0 || liveInterimText) && (
+          <div
+            style={{
+              background: 'var(--bg-input)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-md)',
+              padding: '12px 14px'
+            }}
+          >
+            <div
+              style={{
+                fontSize: '11px',
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                color: '#a5b4fc',
+                marginBottom: '6px'
+              }}
+            >
+              Live Verbatim Feed (Every Word Captured)
+            </div>
+            <div style={{ maxHeight: '140px', overflowY: 'auto', fontSize: '12.5px', lineHeight: 1.5 }}>
+              {session.transcriptLines.slice(-6).map((line) => (
+                <div key={line.id} style={{ marginBottom: '4px' }}>
+                  <span className="ts-pill">[{line.timestampLabel}]</span>{' '}
+                  <strong style={{ color: '#c4b5fd' }}>{line.speaker}:</strong>{' '}
+                  <span style={{ color: line.isInterim ? 'var(--text-muted)' : 'var(--text-primary)' }}>
+                    {line.text}
+                  </span>
+                </div>
+              ))}
+              {liveInterimText && (
+                <div style={{ color: '#7dd3fc', fontStyle: 'italic' }}>
+                  Listening now: {liveInterimText}
+                </div>
+              )}
+              {session.transcriptLines.length === 0 && !liveInterimText && (
+                <div style={{ color: 'var(--text-muted)' }}>
+                  Listening to audio — full verbatim words will stream here continuously every{' '}
+                  {session.segmentIntervalSec}s (and live from mic)...
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Live Bookmarks & Scratchpad Notes */}

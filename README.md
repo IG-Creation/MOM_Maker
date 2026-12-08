@@ -1,21 +1,17 @@
 # MOM Maker — Ultimate Minutes of Meeting Studio
 
-Capture multi-hour virtual meetings from **Microsoft Teams, Google Meet, Zoom, Webex**, and other meeting apps in real time, transcribe accurately without crashing or hitting API limits, and draft comprehensive, executive-ready **Minutes of Meeting (MOM)** covering **every discussion point**.
+Capture multi-hour virtual meetings from **Microsoft Teams, Google Meet, Zoom, Webex**, and other meeting apps in real time, capture **every single spoken word**, build a **complete full verbatim draft first**, and synthesize a polished executive **Minutes of Meeting (MOM)** covering **every point**.
 
 ## Key Capabilities
 
-- **Dual-Channel Virtual Meeting Capture (`Meeting Audio + Mic`)**: Mixes remote participants' audio (`getDisplayMedia`) with your microphone (`getUserMedia`) via Web Audio API with live dual volume meters, mic mute toggle, and external share-stop protection.
-- **Pre-Flight Audio & Silence Protection**: Immediately detects when "Share audio / Share system audio" was left unchecked and triggers a live silence watchdog if no signal arrives.
-- **Built for Multi-Hour Meetings**: Rotates audio into bounded segments stored incrementally in **IndexedDB**, keeping RAM usage low and surviving browser refreshes/crashes with automatic **Interrupted Session Recovery**.
-- **Multi-Provider AI + Offline Fallback**:
-  - **Google Gemini** (native audio transcription + massive context MOM drafting)
-  - **OpenAI** (Whisper + GPT)
-  - **Groq** (`whisper-large-v3-turbo` + Llama 3.3 70B)
-  - **Custom OpenAI-Compatible** (Ollama, OpenRouter, or self-hosted proxy)
-  - **Offline Heuristic Mode** (zero API keys required for local transcript parsing and testing)
-- **Zero Missed Points (Map-Reduce + Coverage Audit)**: Splits long multi-hour transcripts into chronological windows, extracts lossless per-segment ledgers, synthesizes a unified MOM, and runs an automated coverage audit so mid-meeting topics, decisions, action items, risks, and open questions are never skipped.
-- **6 Professional MOM Templates**: Executive Corporate, Engineering & Architecture, Client & Stakeholder Call, Project Review / Kickoff, Operations / Team Sync, and Comprehensive Deep-Dive.
-- **Rich Exports**: Copy Rich Text (for Teams/Outlook/Gmail/Word), Word (`.docx`), Print / Save PDF, Standalone HTML (`.html`), Markdown (`.md`), and full Session Backup (`.json`).
+- **Dual-Channel High-Clarity Capture (`Meeting Audio + Mic`)**: Mixes remote participants' audio (`getDisplayMedia`) with your microphone (`getUserMedia`) through a Web Audio `DynamicsCompressorNode` into 128 kbps Opus chunks with 2.5s boundary overlap so quiet voices and mid-sentence transitions are never lost.
+- **Zero-Key Full Audio Transcription Out-of-the-Box (`Local In-Browser Whisper AI`)**: Transcribes the actual mixed Teams/Google Meet + Mic audio right inside your browser using ONNX Whisper (`@huggingface/transformers`), cached locally after first load — zero API key required.
+- **Two-Stage Draft -> MOM Pipeline**:
+  - **Stage 1 (Complete Full Draft)**: Compiles 100% of every spoken word, speaker, timestamp, live bookmark, and scratchpad note into a searchable verbatim draft.
+  - **Stage 2 (Executive MOM)**: Runs hierarchical Map-Reduce + automated coverage verification directly over the Full Draft so zero mid-meeting points, numbers, decisions, actions, risks, or questions are omitted.
+- **Multi-Provider Cloud Support**: Optional **Google Gemini** (verbatim court-grade STT + 1M context), **OpenAI** (Whisper / GPT-4o Transcribe + GPT), **Groq** (`whisper-large-v3-turbo` + Llama 3.3 70B), **Custom OpenAI-Compatible** (Ollama / OpenRouter), or **Offline Text-Only Mode**.
+- **Built for Multi-Hour Meetings**: Stores rolling 30-second audio segments incrementally in **IndexedDB** with automatic **Interrupted Session Recovery**.
+- **6 Professional MOM Templates & Rich Exports**: Copy Rich Text (Teams/Outlook/Gmail/Word), Word (`.docx`), Print / Save PDF, Standalone HTML (`.html`), Markdown (`.md`), and full Session Backup (`.json`), with toggleable **Complete Full Draft Appendix**.
 
 ## Capturing Audio from Virtual Meetings
 
@@ -23,7 +19,7 @@ Capture multi-hour virtual meetings from **Microsoft Teams, Google Meet, Zoom, W
 2. In your browser sharing prompt:
    - **Google Meet / Teams Web / Zoom Web**: Select the **Browser Tab** running your meeting and toggle **Share tab audio** ON.
    - **Microsoft Teams Desktop / Zoom Desktop / Webex**: Select **Entire Screen** and check **Share system audio** ON.
-3. Click **Stop & Create MOM** when your meeting finishes to transcribe any remaining chunks and generate your drafted MOM.
+3. Watch every word stream into the **Live Verbatim Feed**, then click **Stop & Create MOM** to finalize the **Complete Full Draft** and **Executive MOM**.
 
 ## Local Development & Verification
 

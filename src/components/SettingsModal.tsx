@@ -3,6 +3,7 @@ import { CheckCircle2, Eye, EyeOff, PlugZap, X, XCircle } from 'lucide-react';
 import type { MomTemplateId, ProviderId, ProviderSettings } from '../types/mom';
 import { MOM_TEMPLATES } from '../services/momEngine';
 import { testProviderConnection } from '../services/providers';
+import { LOCAL_WHISPER_MODELS } from '../services/localWhisper';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -13,9 +14,14 @@ interface SettingsModalProps {
 
 const PROVIDERS: Array<{ id: ProviderId; label: string; hint: string }> = [
   {
+    id: 'local-whisper',
+    label: 'Local In-Browser Whisper AI (Free, No API Key — Recommended)',
+    hint: 'Runs Whisper ONNX right inside your browser on mixed Teams/Meet + Mic audio — captures every word without API keys.'
+  },
+  {
     id: 'gemini',
-    label: 'Google Gemini (Recommended)',
-    hint: 'Supports native audio transcription + huge 1M context for multi-hour MOM drafting.'
+    label: 'Google Gemini (Cloud Audio + 1M Context MOM)',
+    hint: 'Supports native verbatim audio transcription + huge 1M context for multi-hour MOM drafting.'
   },
   {
     id: 'openai',
@@ -34,8 +40,8 @@ const PROVIDERS: Array<{ id: ProviderId; label: string; hint: string }> = [
   },
   {
     id: 'offline',
-    label: 'Offline Heuristic Mode (No API Key)',
-    hint: 'Extracts topics, decisions, action items, risks, and questions locally from transcripts.'
+    label: 'Offline Text-Only Heuristic Mode (No Audio AI)',
+    hint: 'Extracts topics, decisions, action items, risks, and questions locally from pasted/live-caption transcripts.'
   }
 ];
 
@@ -154,12 +160,42 @@ export function SettingsModal({ isOpen, settings, onSave, onClose }: SettingsMod
                     setDraft({ ...draft, llmProvider: e.target.value as ProviderId })
                   }
                 >
-                  {PROVIDERS.map((p) => (
+                  {PROVIDERS.filter((p) => p.id !== 'local-whisper').map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.label}
                     </option>
                   ))}
                 </select>
+              </div>
+            </div>
+          )}
+
+          {(draft.primaryProvider === 'local-whisper' ||
+            (draft.useSeparateProviders && draft.sttProvider === 'local-whisper')) && (
+            <div className="card" style={{ padding: '14px' }}>
+              <div className="card-title" style={{ fontSize: '14px' }}>
+                Local In-Browser Whisper Configuration (Free)
+              </div>
+              <div className="field">
+                <label htmlFor="local-whisper-model">Whisper Model Quality</label>
+                <select
+                  id="local-whisper-model"
+                  className="select"
+                  value={draft.localWhisperModel}
+                  onChange={(e) =>
+                    setDraft({ ...draft, localWhisperModel: e.target.value })
+                  }
+                >
+                  {LOCAL_WHISPER_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  Downloads once on your first meeting and caches locally in your browser so
+                  every word of Teams/Meet + Mic audio is transcribed privately without API keys.
+                </span>
               </div>
             </div>
           )}
@@ -368,9 +404,10 @@ export function SettingsModal({ isOpen, settings, onSave, onClose }: SettingsMod
                   setDraft({ ...draft, segmentIntervalSec: Number(e.target.value) })
                 }
               >
-                <option value={60}>Every 1 minute (Fastest live feed)</option>
-                <option value={120}>Every 2 minutes (Recommended)</option>
-                <option value={180}>Every 3 minutes</option>
+                <option value={15}>Every 15 seconds (Ultra-live)</option>
+                <option value={30}>Every 30 seconds (Recommended)</option>
+                <option value={60}>Every 1 minute</option>
+                <option value={120}>Every 2 minutes</option>
                 <option value={300}>Every 5 minutes (Max batching)</option>
               </select>
             </div>

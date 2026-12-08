@@ -21,6 +21,7 @@ export interface CaptureEngineCallbacks {
   onTick: (elapsedSec: number) => void;
   onSegmentReady: (segment: AudioSegmentRecord) => void;
   onLiveCaption?: (line: TranscriptLine) => void;
+  onInterimCaption?: (text: string) => void;
   onWarning?: (message: string) => void;
   onExternalStop?: (reason: string) => void;
 }
@@ -188,6 +189,19 @@ export class MeetingCaptureEngine {
 
     this.destination = this.audioCtx.createMediaStreamDestination();
 
+    // Soft dynamics compressor evens out quiet remote/mic voices without clipping
+    let mixInput: AudioNode = this.destination;
+    if (typeof this.audioCtx.createDynamicsCompressor === 'function') {
+      const compressor = this.audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -24;
+      compressor.knee.value = 20;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.15;
+      compressor.connect(this.destination);
+      mixInput = compressor;
+    }
+
     if (this.displayStream && this.displayStream.getAudioTracks().length > 0) {
       const displayOnlyStream = new MediaStream(this.displayStream.getAudioTracks());
       const displaySource = this.audioCtx.createMediaStreamSource(displayOnlyStream);
@@ -197,7 +211,7 @@ export class MeetingCaptureEngine {
       this.displayAnalyser.fftSize = 512;
       displaySource.connect(this.displayAnalyser);
       displaySource.connect(displayGain);
-      displayGain.connect(this.destination);
+      displayGain.connect(mixInput);
     }
 
     if (this.micStream && this.micStream.getAudioTracks().length > 0) {
@@ -208,7 +222,7 @@ export class MeetingCaptureEngine {
       this.micAnalyser.fftSize = 512;
       micSource.connect(this.micAnalyser);
       micSource.connect(this.micGain);
-      this.micGain.connect(this.destination);
+      this.micGain.connect(mixInput);
     }
 
     this.startSegmentRecording();
@@ -226,8 +240,8 @@ export class MeetingCaptureEngine {
 
     const preferredMime = selectPreferredRecorderMimeType();
     const options: MediaRecorderOptions = preferredMime
-      ? { mimeType: preferredMime, audioBitsPerSecond: 32000 }
-      : { audioBitsPerSecond: 32000 };
+      ? { mimeType: preferredMime, audioBitsPerSecond: 128000 }
+      : { audioBitsPerSecond: 128000 };
 
     let recorder: MediaRecorder;
     try {
@@ -263,7 +277,7 @@ export class MeetingCaptureEngine {
   private scheduleNextRotation(currentHandle: ActiveRecorderHandle): void {
     this.clearRotationTimers();
     const intervalMs = this.segmentIntervalSec * 1000;
-    const overlapLeadMs = Math.min(600, Math.floor(intervalMs * 0.1));
+    const overlapLeadMs = Math.min(2500, Math.floor(intervalMs * 0.15));
 
     this.overlapTimer = setTimeout(() => {
       if (this.isPaused || this.isStopping || this.activeRecorder !== currentHandle) {
@@ -297,8 +311,8 @@ export class MeetingCaptureEngine {
     }
     const preferredMime = selectPreferredRecorderMimeType();
     const options: MediaRecorderOptions = preferredMime
-      ? { mimeType: preferredMime, audioBitsPerSecond: 32000 }
-      : { audioBitsPerSecond: 32000 };
+      ? { mimeType: preferredMime, audioBitsPerSecond: 128000 }
+      : { audioBitsPerSecond: 128000 };
 
     let recorder: MediaRecorder;
     try {
@@ -449,24 +463,28 @@ export class MeetingCaptureEngine {
         stop: () => void;
       };
       rec.continuous = true;
-      rec.interimResults = false;
+      rec.interimResults = true;
       rec.lang = 'en-US';
       rec.onresult = (ev) => {
+        let interimBuffer = '';
         for (let i = ev.resultIndex; i < ev.results.length; i++) {
           const res = ev.results[i];
+          const text = res[0]?.transcript?.trim();
+          if (!text) continue;
           if (res.isFinal) {
-            const text = res[0]?.transcript?.trim();
-            if (text) {
-              this.callbacks.onLiveCaption?.({
-                id: createId('cap'),
-                timestampSec: this.elapsedSec,
-                timestampLabel: formatDuration(this.elapsedSec),
-                speaker: 'You (Live Mic)',
-                text
-              });
-            }
+            this.callbacks.onLiveCaption?.({
+              id: createId('cap'),
+              timestampSec: this.elapsedSec,
+              timestampLabel: formatDuration(this.elapsedSec),
+              speaker: 'Live Mic Caption',
+              text,
+              isInterim: true
+            });
+          } else {
+            interimBuffer = interimBuffer ? `${interimBuffer} ${text}` : text;
           }
         }
+        this.callbacks.onInterimCaption?.(interimBuffer);
       };
       rec.onerror = () => {
         // Ignore transient recognition errors so recording never fails

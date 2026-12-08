@@ -25,6 +25,7 @@ import {
 } from './storage/db';
 import {
   hasRequiredApiKey,
+  mergeTranscriptLinesWithOverlap,
   resolveEffectiveProviders,
   transcribeAudioSegment
 } from './services/providers';
@@ -83,6 +84,7 @@ export function App() {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [isMissingAudioError, setIsMissingAudioError] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [liveInterimText, setLiveInterimText] = useState<string>('');
 
   const captureEngineRef = useRef<MeetingCaptureEngine | null>(null);
   const meetingsRef = useRef<MeetingSession[]>(meetings);
@@ -306,7 +308,16 @@ export function App() {
       try {
         const result = await transcribeAudioSegment(seg, currentSettings, {
           previousTailText: lastTailTextRef.current,
-          attendeesHint
+          attendeesHint,
+          onLocalModelProgress: (ev) => {
+            if (ev.status === 'progress' && typeof ev.progress === 'number') {
+              setStatusNotice(
+                `Loading Local Whisper AI model (${ev.progress}%) — cached in browser after first run...`
+              );
+            } else if (ev.status === 'ready') {
+              setStatusNotice('Local Whisper AI ready — transcribing full mixed meeting audio...');
+            }
+          }
         });
         if (result.transcriptText) {
           lastTailTextRef.current = result.transcriptText.slice(-300);
@@ -328,18 +339,30 @@ export function App() {
 
         setSegments((prev) => {
           const nextSegs = prev.map((s) => (s.id === seg.id ? updated : s));
-          const mergedLines = nextSegs
-            .flatMap((item) => item.lines ?? [])
-            .sort((a, b) => a.timestampSec - b.timestampSec);
-          if (mergedLines.length > 0) {
-            upsertAndPersistMeeting(meetingId, (m) => ({
+          const authoritativeLines = mergeTranscriptLinesWithOverlap(
+            nextSegs.flatMap((item) => item.lines ?? [])
+          );
+          const maxTranscribedEndSec = nextSegs
+            .filter((s) => s.status === 'transcribed')
+            .reduce((max, s) => Math.max(max, s.endOffsetSec), 0);
+
+          upsertAndPersistMeeting(meetingId, (m) => {
+            // Keep live interim captions only for time AFTER the latest transcribed audio chunk
+            const remainingInterim = m.transcriptLines.filter(
+              (l) => l.isInterim && l.timestampSec > maxTranscribedEndSec
+            );
+            const combined = mergeTranscriptLinesWithOverlap([
+              ...authoritativeLines,
+              ...remainingInterim
+            ]);
+            return {
               ...m,
-              transcriptLines: mergedLines,
-              rawTranscriptText: mergedLines
+              transcriptLines: combined,
+              rawTranscriptText: combined
                 .map((l) => `[${l.timestampLabel}] ${l.speaker}: ${l.text}`)
                 .join('\n')
-            }));
-          }
+            };
+          });
           return nextSegs;
         });
 
@@ -415,6 +438,7 @@ export function App() {
           );
         },
         onLiveCaption: (line) => {
+          setLiveInterimText('');
           upsertAndPersistMeeting(meeting.id, (m) => {
             const nextLines = [...m.transcriptLines, line];
             return {
@@ -426,10 +450,12 @@ export function App() {
             };
           });
         },
+        onInterimCaption: (text) => setLiveInterimText(text),
         onWarning: (msg) => setStatusNotice(msg),
         onExternalStop: (reason) => {
           setIsRecording(false);
           setIsPaused(false);
+          setLiveInterimText('');
           setDiagnostics(EMPTY_DIAGNOSTICS);
           setStatusNotice(reason);
           upsertAndPersistMeeting(meeting.id, (m) => ({
@@ -441,11 +467,9 @@ export function App() {
     });
 
     try {
-      const { sttProvider } = resolveEffectiveProviders(settings);
-      const enableLiveMicCaptions =
-        sttProvider === 'offline' || !hasRequiredApiKey(settings, sttProvider);
-
-      await engine.start(enableLiveMicCaptions);
+      // Always enable instant live captions companion when mic is active;
+      // authoritative chunk STT replaces interim approximations per 30s segment.
+      await engine.start(true);
       captureEngineRef.current = engine;
       setIsRecording(true);
       setIsPaused(false);
@@ -586,6 +610,7 @@ export function App() {
     }
     setIsRecording(false);
     setIsPaused(false);
+    setLiveInterimText('');
     setDiagnostics(EMPTY_DIAGNOSTICS);
 
     setActiveTab('mom');
@@ -775,6 +800,7 @@ export function App() {
                 isPaused={isPaused}
                 isGenerating={isGenerating}
                 diagnostics={diagnostics}
+                liveInterimText={liveInterimText}
                 onUpdateSession={(patch) =>
                   upsertAndPersistMeeting(activeMeeting.id, (m) => ({ ...m, ...patch }))
                 }
@@ -805,7 +831,7 @@ export function App() {
                     !hasRequiredApiKey(settingsRef.current, sttProvider)
                   ) {
                     setCaptureError(
-                      'Configure Gemini, OpenAI, or Groq API key in AI Settings to transcribe audio segments, or paste your transcript directly below.'
+                      'Select Local In-Browser Whisper (Free) or configure Gemini, OpenAI, or Groq in AI Settings to transcribe audio segments.'
                     );
                     setIsMissingAudioError(false);
                     return;
@@ -823,7 +849,7 @@ export function App() {
                     !hasRequiredApiKey(settingsRef.current, sttProvider)
                   ) {
                     setCaptureError(
-                      'Configure Gemini, OpenAI, or Groq API key in AI Settings to transcribe audio segments.'
+                      'Select Local In-Browser Whisper (Free) or configure Gemini, OpenAI, or Groq in AI Settings to transcribe audio segments.'
                     );
                     setIsMissingAudioError(false);
                     return;

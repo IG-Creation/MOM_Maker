@@ -60,6 +60,9 @@ export function MomPreviewPanel({
   onUpdateMom
 }: MomPreviewPanelProps) {
   const [editMode, setEditMode] = useState(false);
+  const [viewMode, setViewMode] = useState<'both' | 'mom' | 'full_draft'>('both');
+  const [includeFullDraftInExport, setIncludeFullDraftInExport] = useState(true);
+  const [draftSearch, setDraftSearch] = useState('');
   const [copiedState, setCopiedState] = useState<'rich' | 'md' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -70,7 +73,7 @@ export function MomPreviewPanel({
     if (!mom) return;
     setExportError(null);
     try {
-      await copyRichMomToClipboard(mom);
+      await copyRichMomToClipboard(mom, includeFullDraftInExport);
       setCopiedState('rich');
       setTimeout(() => setCopiedState(null), 2200);
     } catch (err) {
@@ -82,7 +85,7 @@ export function MomPreviewPanel({
     if (!mom) return;
     setExportError(null);
     try {
-      await navigator.clipboard.writeText(momToMarkdown(mom));
+      await navigator.clipboard.writeText(momToMarkdown(mom, includeFullDraftInExport));
       setCopiedState('md');
       setTimeout(() => setCopiedState(null), 2200);
     } catch (err) {
@@ -94,7 +97,7 @@ export function MomPreviewPanel({
     if (!mom) return;
     setExportError(null);
     try {
-      const blob = await momToDocxBlob(mom);
+      const blob = await momToDocxBlob(mom, includeFullDraftInExport);
       triggerDownload(
         blob,
         `${baseFilename}_MOM.docx`,
@@ -246,7 +249,7 @@ export function MomPreviewPanel({
               className="btn btn-ghost btn-sm"
               onClick={() =>
                 triggerDownload(
-                  momToStandaloneHtml(mom),
+                  momToStandaloneHtml(mom, includeFullDraftInExport),
                   `${baseFilename}_MOM.html`,
                   'text/html'
                 )
@@ -258,7 +261,11 @@ export function MomPreviewPanel({
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() =>
-                triggerDownload(momToMarkdown(mom), `${baseFilename}_MOM.md`, 'text/markdown')
+                triggerDownload(
+                  momToMarkdown(mom, includeFullDraftInExport),
+                  `${baseFilename}_MOM.md`,
+                  'text/markdown'
+                )
               }
             >
               .md
@@ -276,6 +283,62 @@ export function MomPreviewPanel({
             >
               Backup .json
             </button>
+          </div>
+        )}
+
+        {mom && (
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              paddingTop: '10px',
+              borderTop: '1px solid var(--border-subtle)'
+            }}
+          >
+            <div className="nav-tabs" role="tablist" aria-label="MOM View Mode">
+              <button
+                type="button"
+                className={`nav-tab ${viewMode === 'both' ? 'active' : ''}`}
+                onClick={() => setViewMode('both')}
+              >
+                MOM + Full Draft
+              </button>
+              <button
+                type="button"
+                className={`nav-tab ${viewMode === 'mom' ? 'active' : ''}`}
+                onClick={() => setViewMode('mom')}
+              >
+                Executive MOM Only
+              </button>
+              <button
+                type="button"
+                className={`nav-tab ${viewMode === 'full_draft' ? 'active' : ''}`}
+                onClick={() => setViewMode('full_draft')}
+              >
+                Full Complete Draft ({mom.fullDraft?.totalWords ?? mom.coverage.totalWords} words)
+              </button>
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '12px',
+                color: 'var(--text-secondary)'
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={includeFullDraftInExport}
+                onChange={(e) => setIncludeFullDraftInExport(e.target.checked)}
+              />
+              Include Complete Full Draft Appendix in Exports
+            </label>
           </div>
         )}
       </div>
@@ -375,8 +438,10 @@ export function MomPreviewPanel({
           </header>
 
           {/* Executive Summary */}
-          <section className="mom-section">
-            <h3 className="mom-section-title">Executive Summary</h3>
+          {viewMode !== 'full_draft' && (
+            <>
+              <section className="mom-section">
+                <h3 className="mom-section-title">Executive Summary</h3>
             {editMode ? (
               <textarea
                 className="textarea"
@@ -701,6 +766,90 @@ export function MomPreviewPanel({
               <div className="mom-summary-box" style={{ whiteSpace: 'pre-wrap' }}>
                 {mom.nextMeetingNotes}
               </div>
+            </section>
+          )}
+            </>
+          )}
+
+          {/* Stage 1: Complete Full Meeting Draft (Every Spoken Word, Bookmark & Note) */}
+          {viewMode !== 'mom' && mom.fullDraft && (
+            <section className="mom-section" aria-label="Complete Full Draft">
+              <h3 className="mom-section-title">
+                <span>
+                  Stage 1 Complete Full Draft ({mom.fullDraft.totalEntries} entries •{' '}
+                  {mom.fullDraft.totalWords} words)
+                </span>
+                <input
+                  type="search"
+                  className="input no-print"
+                  style={{
+                    width: '240px',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    borderColor: '#cbd5e1',
+                    padding: '5px 10px',
+                    fontSize: '12px'
+                  }}
+                  placeholder="Search every word in draft..."
+                  value={draftSearch}
+                  onChange={(e) => setDraftSearch(e.target.value)}
+                />
+              </h3>
+              <p style={{ fontSize: '12.5px', color: '#475569', marginTop: 0 }}>
+                {mom.fullDraft.summaryNote}
+              </p>
+              {mom.fullDraft.entries.length === 0 ? (
+                <p style={{ color: '#475569', fontSize: '13.5px' }}>
+                  No spoken words or notes captured yet.
+                </p>
+              ) : (
+                <div
+                  style={{
+                    background: '#f8fafc',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '10px',
+                    padding: '14px 16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px'
+                  }}
+                >
+                  {mom.fullDraft.entries
+                    .filter((entry) => {
+                      const q = draftSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        entry.content.toLowerCase().includes(q) ||
+                        entry.speaker.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((entry) => (
+                      <div
+                        key={entry.id}
+                        style={{
+                          fontSize: '13px',
+                          lineHeight: 1.55,
+                          color: '#0f172a',
+                          borderBottom: '1px solid #e2e8f0',
+                          paddingBottom: '5px'
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: "'JetBrains Mono', monospace",
+                            fontSize: '11.5px',
+                            color: '#4338ca',
+                            fontWeight: 600
+                          }}
+                        >
+                          [{entry.timestamp}]
+                        </span>{' '}
+                        <strong style={{ color: '#1e1b4b' }}>{entry.speaker}:</strong>{' '}
+                        <span>{entry.content}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
             </section>
           )}
         </article>
